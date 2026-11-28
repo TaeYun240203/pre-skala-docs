@@ -157,6 +157,10 @@ class Run:
         if self.cfg.get("access_token"):
             self.headers["Authorization"] = "Bearer " + self.cfg["access_token"]
             self.user_id = (await self.http("GET", "/api/me"))["user_id"]
+            if self.cfg.get("reset"):  # 같은 계정으로 대본을 되풀이할 수 있게 처음 상태로 돌린다
+                got = await self.http("POST", "/chat/v1/reset", {"confirm": self.user_id})
+                wiped = ", ".join(f"{k} {v}줄" for k, v in got["deleted"].items() if v) or "지울 것이 없었다"
+                self.log("info", f"계정을 처음 상태로 돌렸다: {wiped}")
             last = (await self.http("GET", "/chat/v1/messages?limit=1"))["messages"]
             self.last_id = last[-1]["id"] if last else 0  # 예전 대화는 읽지 않는다
             self.kept = {x["schedule_id"] for x in (await self.http("GET", "/harness/v1/schedules"))["schedules"]}
@@ -482,6 +486,10 @@ class FakeHttp(BaseHTTPRequestHandler):
             return self.reply({"user": {"user_id": "u_1"}, "access_token": "s"})
         if self.path == "/aom/v1/inject":
             return self.reply({"changes": [], "failures": 0})
+        if self.path == "/chat/v1/reset":
+            wiped = {"chat.messages": len(self.msgs), "harness.schedules": len(self.alarms)}
+            self.msgs[:], self.alarms[:] = [], []
+            return self.reply({"deleted": wiped, "message": None})
         if "알람" in body["text"]:
             self.alarms.append({"schedule_id": f"s_{len(self.alarms) + 1}", "title": body["text"]})
         for role, text in (("user", body["text"]), ("agent", "받았다: " + body["text"])):
@@ -549,11 +557,16 @@ async def selfcheck(data):
         await text.run({"steps": [{"say": cid}, {"say": cid}, {"restart": 1}, {"say": cid}]}, data["clips"], [], None)
         own = Run(dict(cfg, access_token="mine"), speed=20, mode="text")  # 받은 계정으로 돌기
         await own.run({"steps": [{"chat": "알람 맞춰 줘"}, {"expect": "답이 온다", "wait": 2}]}, data["clips"], [], None)
+        kept = [x["schedule_id"] for x in FakeHttp.alarms]
+        again = Run(dict(cfg, access_token="mine", reset=True), speed=20, mode="text")  # 초기화하고 돌기
+        await again.run({"steps": [{"pause": 1}]}, data["clips"], [], None)
     web.shutdown()
-    assert not [e for e in run.events + text.events + own.events if e["kind"] == "error"], "러너가 오류를 찍었다"
+    assert not [e for e in run.events + text.events + own.events + again.events if e["kind"] == "error"], "러너가 오류를 찍었다"
     assert own.user_id == "u_9" and own.checks[0]["got"] == ["받았다: 알람 맞춰 줘"], "받은 계정으로 돌고, 예전 대화는 읽지 않아야 한다"
     assert sum(path == "/api/auth/dev" for path, *_ in FakeHttp.posts) == 2, "받은 계정으로 돌 때는 유저를 만들지 않아야 한다"
-    assert [x["schedule_id"] for x in FakeHttp.alarms] == ["s_0"], "이번 실행이 만든 알람만 지워야 한다"
+    assert kept == ["s_0"], "이번 실행이 만든 알람만 지워야 한다"
+    assert FakeHttp.posts[-1][:2] == ("/chat/v1/reset", {"confirm": "u_9"}), "초기화는 자기 user_id를 적어 불러야 한다"
+    assert FakeHttp.alarms == [] and FakeHttp.msgs == [], "초기화하면 그 계정의 대화와 알람이 비어야 한다"
     assert len(seen) == len(run.sessions) == 2, "음성 세션이 둘이어야 하고, 전사문 주입은 웹소켓을 열지 않아야 한다"
     assert seen[0]["start"]["session_id"] != seen[1]["start"]["session_id"], "세션마다 session_id가 달라야 한다"
     assert seen[0]["start"]["user_id"] == "u_1", "로그인으로 받은 user_id를 start에 실어야 한다"
@@ -658,6 +671,7 @@ def main():
     ap.add_argument("--auto", action="store_true", help="판정을 묻지 않고 끝까지 돌린다 (터미널이 아니면 늘 이렇게 돈다)")
     ap.add_argument("--text", action="store_true", help="녹음이 있어도 전사문 주입으로 돌린다")
     ap.add_argument("--speaker", action="store_true", help="녹음을 스피커로 틀어 실제 폰이 듣게 한다. AOM_ACCESS_TOKEN이 있어야 한다")
+    ap.add_argument("--reset", action="store_true", help="받은 계정의 대화, 기억, 알람을 지우고 시작한다. AOM_ACCESS_TOKEN이 있어야 한다")
     ap.add_argument("--repeat", type=int, default=1, metavar="N", help="시나리오마다 N번 돌린다. N번 다 통과해야 통과다")
     ap.add_argument("--criterion", metavar="KEY", help="그 심사 기준의 시나리오를 모두 돌린다 (예: 5는 발표에 나오는 장면)")
     ap.add_argument("--speed", type=float, default=1.0, help="배속. 실제 AOM에는 1만 쓴다")
@@ -681,6 +695,9 @@ def main():
     mode = "speaker" if args.speaker else "text" if args.text else "audio"
     if args.speaker and not cfg["access_token"]:
         sys.exit("--speaker는 폰과 같은 계정으로 채팅을 읽어야 한다. README대로 AOM_ACCESS_TOKEN을 넣는다.")
+    if args.reset and not cfg["access_token"]:
+        sys.exit("--reset은 받은 계정을 지우는 것이다. 새 평가 유저는 늘 처음 상태라 필요 없다. AOM_ACCESS_TOKEN과 함께 쓴다.")
+    cfg["reset"] = args.reset
 
     def read(prompt):
         try:

@@ -225,6 +225,12 @@ ffmpeg -i 받은파일.m4a -ac 1 -ar 16000 -sample_fmt s16 평가세션/clips/A0
 
 3. `--list`로 그 ID를 쓰는 시나리오가 "녹음"으로 바뀌었는지 본다.
 
+사람이 아니라 기계가 하는 말은 합성해도 된다. 지하철 안내방송(SUB1)과 엘리베이터 안내(ELV1)는 macOS의 한국어 목소리로 만들었다. 주변 소음이 없는 깨끗한 소리라서 실제 지하철 안보다 잘 들린다.
+
+```bash
+say -v Yuna -o /tmp/SUB1.aiff "이번 역은 역삼, 역삼역입니다. 내리실 문은 오른쪽입니다." && afconvert -f WAVE -d LEI16@16000 -c 1 /tmp/SUB1.aiff 평가세션/clips/SUB1.wav
+```
+
 ## 아직 안 되는 것
 
 - **음성으로 넣었을 때 AOM이 불렀는지 보기**: 주입은 응답에 나오지만 음성은 `aom.events`를 읽어야 한다. 클러스터 로그와 DB를 보려면 팀 kubeconfig가 필요하다.

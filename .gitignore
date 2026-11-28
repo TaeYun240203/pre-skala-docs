@@ -4,3 +4,6 @@
 .stignore
 .DS_Store
 .trash/
+평가세션/.env
+평가세션/results/
+__pycache__/

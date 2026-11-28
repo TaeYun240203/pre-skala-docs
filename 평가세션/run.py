@@ -29,6 +29,7 @@ import websockets
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_URL = "wss://hack2026-team14.pre-skala.com/aom/v1/stream"  # 판교캠퍼스 망에서만 열린다
+LOCAL = {"chat": 18000, "account": 18001, "harness": 18002, "app": 18080, "db": 55440}  # local.py가 띄우는 포트
 FRAME = 3200  # 0.1초. 16kHz 모노 s16le는 1초에 32,000바이트다
 BPS = 32000
 HOME = [37.5665, 126.9780]  # 시나리오가 위치를 정하지 않았을 때 보내는 자리
@@ -148,7 +149,9 @@ class Run:
         await asyncio.sleep(sec / self.speed)
 
     async def http(self, method, path, body=None):
-        return await asyncio.to_thread(request, method, self.cfg["http"] + path, body, self.headers)
+        # 배포에서는 한 주소가 경로로 서비스를 가른다. 로컬에서는 서비스마다 포트가 달라 경로 앞머리로 고른다
+        base = next((b for prefix, b in self.cfg.get("bases", {}).items() if path.startswith(prefix)), self.cfg["http"])
+        return await asyncio.to_thread(request, method, base + path, body, self.headers)
 
     async def login(self):
         """이름 로그인으로 새 유저를 만든다. 시나리오끼리 일정, 기억, AOM의 30분 중복 막기가 섞이지 않는다.
@@ -166,7 +169,9 @@ class Run:
             self.kept = {x["schedule_id"] for x in (await self.http("GET", "/harness/v1/schedules"))["schedules"]}
             self.log("info", f"받은 계정 {self.user_id}로 돈다. 새 유저를 만들지 않는다")
         else:
-            got = await self.http("POST", "/api/auth/dev", {"name": self.cfg["user_name"]})
+            # 로컬의 계정 서비스(SQLite)는 같은 이름이면 같은 유저를 돌려준다. 시나리오마다 다른 유저가 되게 이름에 꼬리를 단다
+            tail = f" {uuid.uuid4().hex[:6]}" if self.cfg.get("local") else ""
+            got = await self.http("POST", "/api/auth/dev", {"name": self.cfg["user_name"] + tail})
             self.user_id = got["user"]["user_id"]
             self.headers["Authorization"] = "Bearer " + got["access_token"]
             self.log("info", f"새 유저 {self.user_id} ({self.cfg['user_name']})")
@@ -609,7 +614,7 @@ def show_list(data):
             print(f"  {cid}.wav  {data['clips'][cid]['who']}: {data['clips'][cid]['text']}")
 
 
-def config():
+def config(local=False):
     env = Path.home() / ".aom-eval" / "env"  # 토큰이 드니 볼트 밖에 둔다. 볼트는 GitHub와 동기화 폴더에 올라간다
     if env.exists():
         for line in env.read_text(encoding="utf-8").splitlines():
@@ -620,6 +625,10 @@ def config():
            "access_token": os.environ.get("AOM_ACCESS_TOKEN") or None,
            "user_name": os.environ.get("AOM_USER_NAME") or "평가",
            "device_id": os.environ.get("AOM_DEVICE_ID", "eval-runner")}
+    if local:  # local.py가 띄운 서버. 토큰은 local로 고정이고, 서비스마다 포트가 다르다
+        cfg.update(url=f"ws://127.0.0.1:{LOCAL['app']}/aom/v1/stream", token="local", access_token=None, local=True,
+                   bases={f"/{name}/": f"http://127.0.0.1:{LOCAL[svc]}"
+                          for name, svc in (("api", "account"), ("chat", "chat"), ("harness", "harness"))})
     if not cfg["token"]:
         sys.exit(f"AOM_WS_TOKEN이 없다. README의 설치 3번대로 {env}를 만든다.")
     u = urlsplit(cfg["url"])
@@ -674,6 +683,7 @@ def main():
     ap.add_argument("--reset", action="store_true", help="받은 계정의 대화, 기억, 알람을 지우고 시작한다. AOM_ACCESS_TOKEN이 있어야 한다")
     ap.add_argument("--repeat", type=int, default=1, metavar="N", help="시나리오마다 N번 돌린다. N번 다 통과해야 통과다")
     ap.add_argument("--criterion", metavar="KEY", help="그 심사 기준의 시나리오를 모두 돌린다 (예: 5는 발표에 나오는 장면)")
+    ap.add_argument("--local", action="store_true", help="배포된 서버 대신 local.py가 이 컴퓨터에 띄운 서버에 붙는다")
     ap.add_argument("--speed", type=float, default=1.0, help="배속. 실제 AOM에는 1만 쓴다")
     args = ap.parse_args()
     data = json.loads((HERE / "scenarios.json").read_text(encoding="utf-8"))
@@ -691,7 +701,7 @@ def main():
     for i in ids:
         if i not in by_id:
             sys.exit(f"모르는 시나리오: {i}. --list로 본다.")
-    cfg = config()
+    cfg = config(args.local)
     mode = "speaker" if args.speaker else "text" if args.text else "audio"
     if args.speaker and not cfg["access_token"]:
         sys.exit("--speaker는 폰과 같은 계정으로 채팅을 읽어야 한다. README대로 AOM_ACCESS_TOKEN을 넣는다.")

@@ -35,7 +35,9 @@ CLOSE_WAIT = 60  # stop 뒤 AOM은 STT 10초, 감지 5초, 트리거 30초까지
 AUDIO = {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}
 START_KEYS = ("v", "token", "user_id", "device_id", "session_id", "started_at", "audio")
 STEP_KEYS = ("say", "pause", "location", "route", "restart", "chat", "expect")
-MARK = {"say": "▶", "aom": "◀", "skala": "◆", "loc": "⌖", "chat": "⌨", "expect": "◎", "info": "·", "error": "✗"}
+ASSERTS = ("silent", "proactive", "has", "not")  # expect에 붙이는 자동 판정 조건
+MARK = {"say": "▶", "aom": "◀", "skala": "◆", "loc": "⌖", "chat": "⌨", "expect": "◎", "info": "·", "error": "✗",
+        "pass": "✔", "fail": "✘"}
 
 
 def now_iso():
@@ -80,6 +82,21 @@ def request(method, url, body, headers):
         hint = " 판교캠퍼스 망인지 본다." if e.code == 403 else ""
         detail = e.read()[:200].decode(errors="replace")
         raise RuntimeError(f"{method} {urlsplit(url).path} → {e.code} {detail}{hint}") from None
+
+
+def judge(st, msgs):
+    """expect의 조건으로 통과('p')와 실패('f')를 가린다. 조건이 없으면 None이고 사람이 판정한다.
+    조건은 최소한이다. 통과여도 기대 문장과 실제 글을 견줘 본다.
+    silent: 선톡이 없어야 한다. proactive: 선톡이 있어야 하고, 낱말은 선톡에서만 찾는다.
+    has: 묶음마다 낱말 하나는 들어 있어야 한다. not: 하나도 들어 있으면 안 된다."""
+    if not any(k in st for k in ASSERTS):
+        return None
+    pro = [m for m in msgs if m.get("kind") == "proactive"]
+    text = "\n".join(m["text"] for m in (pro if st.get("proactive") else msgs))
+    ok = not (st.get("silent") and pro) and not (st.get("proactive") and not pro)
+    ok = ok and all(any(w in text for w in group) for group in st.get("has", []))
+    ok = ok and not any(w in text for w in st.get("not", []))
+    return "p" if ok else "f"
 
 
 def batched(steps, clips):
@@ -333,9 +350,13 @@ class Run:
             await self.wait(st.get("wait", 30))
             if self.poller:
                 await self.fetch()
-            got, self.inbox = [m["text"] for m in self.inbox], []  # 앞 expect 뒤로 mr.skala가 쓴 말
-            verdict = (await ask("판정 [p 통과 / f 실패 / s 건너뜀] 뒤에 메모: ")) if ask else None
-            self.checks.append({"expect": st["expect"], "got": got, "verdict": verdict})
+            msgs, self.inbox = self.inbox, []  # 앞 expect 뒤로 mr.skala가 쓴 말
+            verdict = judge(st, msgs) if self.poller else None  # 채팅을 읽지 못하면 자동 판정도 없다
+            if verdict:
+                self.log("pass" if verdict == "p" else "fail", "통과" if verdict == "p" else "실패")
+            elif ask:
+                verdict = await ask("판정 [p 통과 / f 실패 / s 건너뜀] 뒤에 메모: ")
+            self.checks.append({"expect": st["expect"], "got": [m["text"] for m in msgs], "verdict": verdict})
 
     async def run(self, sc, clips, seeds, ask):
         self.steps = asyncio.current_task()
@@ -443,15 +464,24 @@ def check_data(data):
         for st in sc["steps"]:
             assert sum(k in st for k in STEP_KEYS) == 1, f"{sc['id']}: 모르는 단계 {st}"
             assert "say" not in st or st["say"] in data["clips"], f"{sc['id']}: clips에 없는 {st}"
+            assert "expect" in st or not any(k in st for k in ASSERTS), f"{sc['id']}: 판정 조건은 expect에만 붙인다"
+            assert not (st.get("silent") and st.get("proactive")), f"{sc['id']}: silent와 proactive를 함께 쓸 수 없다"
+            assert all(isinstance(g, list) and g for g in st.get("has", [])), f"{sc['id']}: has는 낱말 묶음의 목록이다"
 
 
 async def selfcheck(data):
     """가짜 AOM, 계정, 채팅, 주입 입구에 20배속으로 넣어, 러너가 스펙 v1과 배포된 입구대로 보내는지 확인한다."""
     check_data(data)
+    pro = {"kind": "proactive", "text": "알람을 취소할까요?"}
+    assert judge({"proactive": True, "has": [["알람", "알림"], ["취소"]]}, [pro]) == "p"
+    assert judge({"proactive": True, "has": [["취소"]]}, [{"kind": "reply", "text": "취소"}]) == "f", "선톡이어야 한다"
+    assert judge({"silent": True}, [pro]) == "f" and judge({"silent": True}, [{"kind": "reply", "text": ""}]) == "p"
+    assert judge({"not": ["취소"]}, [pro]) == "f" and judge({"not": ["취소"]}, []) == "p" and judge({}, [pro]) is None
     cid = next(c for c in sorted(data["clips"]) if clip_path(c).exists())
     sc = {"id": "selfcheck", "steps": [
         {"route": [[37.4979, 127.0276], [37.5006, 127.0364]], "seconds": 20}, {"say": cid},
-        {"chat": "응"}, {"expect": "답이 온다", "wait": 3}, {"pause": 25},
+        {"chat": "응"}, {"expect": "답이 온다", "wait": 3, "has": [["받았다"]]}, {"expect": "선톡은 없다", "wait": 1, "proactive": True},
+        {"pause": 25},
         {"restart": 1}, {"say": cid}, {"pause": 35}]}
     seen = []
     FakeHttp.posts, FakeHttp.msgs = [], []
@@ -481,6 +511,7 @@ async def selfcheck(data):
     chats = [(body["text"], auth) for path, body, _, auth in FakeHttp.posts if path == "/chat/v1/messages"]
     assert chats == [("씨앗", "Bearer s"), ("응", "Bearer s")], "컨텍스트와 chat 단계를 로그인한 유저로 채팅에 넣어야 한다"
     assert run.checks[0]["got"] == ["받았다: 응"], "expect에는 컨텍스트의 답을 뺀, 그 사이에 온 말만 담아야 한다"
+    assert [c["verdict"] for c in run.checks] == ["p", "f"], "조건이 맞으면 통과, 선톡이 없으면 실패여야 한다"
     injects = [(body, token) for path, body, token, _ in FakeHttp.posts if path == "/aom/v1/inject"]
     assert [len(body["sentences"]) for body, _ in injects] == [2, 1], "전사문은 구간마다 한 번에 넣어야 한다"
     assert all(token == "t" and body["user_id"] == "u_1" for body, token in injects), "주입에는 토큰과 user_id가 있어야 한다"
@@ -532,6 +563,8 @@ async def play(sc, data, cfg, ask, speed, text):
     text = text or bool(blocked(sc))
     if text:
         print("전사문 주입으로 돈다. 구간의 대사를 한 번에 넣으므로 대사 사이의 시간과 지연은 볼 수 없다.")
+        if any("route" in st for st in sc["steps"]):
+            print("위치 이동은 주입으로 보낼 수 없다. 이 장면은 녹음이 있어야 제대로 본다.")
     seeds = [line for name in sc.get("seed", []) for line in data["seeds"][name]]
     run = Run(cfg, speed, text)
     await run.run(sc, data["clips"], seeds, ask)
@@ -543,6 +576,12 @@ async def play(sc, data, cfg, ask, speed, text):
                                 "user_id": run.user_id, "sessions": run.sessions, "checks": run.checks,
                                 "events": run.events}, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"결과: {path}")
+    marks = [(c["verdict"] or "?")[:1] for c in run.checks]
+    tally = {"통과": marks.count("p"), "실패": marks.count("f"),
+             "사람 판정": len(marks) - marks.count("p") - marks.count("f"),
+             "오류": sum(e["kind"] == "error" for e in run.events)}
+    print(f"{sc['id']}: " + ", ".join(f"{k} {v}" for k, v in tally.items() if v or k in ("통과", "실패")))
+    return tally
 
 
 def main():
@@ -553,6 +592,7 @@ def main():
     ap.add_argument("--fake-aom", type=int, metavar="PORT", help="가짜 AOM을 띄운다")
     ap.add_argument("--auto", action="store_true", help="판정을 묻지 않고 끝까지 돌린다 (터미널이 아니면 늘 이렇게 돈다)")
     ap.add_argument("--text", action="store_true", help="녹음이 있어도 전사문 주입으로 돌린다")
+    ap.add_argument("--criterion", metavar="KEY", help="그 심사 기준의 시나리오를 모두 돌린다 (예: 5는 발표에 나오는 장면)")
     ap.add_argument("--speed", type=float, default=1.0, help="배속. 실제 AOM에는 1만 쓴다")
     args = ap.parse_args()
     data = json.loads((HERE / "scenarios.json").read_text(encoding="utf-8"))
@@ -560,10 +600,14 @@ def main():
         return asyncio.run(serve_fake(args.fake_aom))
     if args.selfcheck:
         return asyncio.run(selfcheck(data))
-    if args.list or not args.ids:
+    picked = [i for c in data["criteria"] if c["key"] == args.criterion for i in c["scenarios"]]
+    if args.criterion and not picked:
+        sys.exit(f"모르는 심사 기준: {args.criterion}. --list로 본다.")
+    ids = list(dict.fromkeys(args.ids + picked))
+    if args.list or not ids:
         return show_list(data)
     by_id = {sc["id"]: sc for sc in data["scenarios"]}
-    for i in args.ids:
+    for i in ids:
         if i not in by_id:
             sys.exit(f"모르는 시나리오: {i}. --list로 본다.")
     cfg = config()
@@ -577,10 +621,13 @@ def main():
     ask = None if args.auto or not sys.stdin.isatty() else (lambda prompt: asyncio.to_thread(read, prompt))
 
     async def go():
-        for i in args.ids:
-            await play(by_id[i], data, cfg, ask, args.speed, args.text)
+        return [await play(by_id[i], data, cfg, ask, args.speed, args.text) for i in ids]
 
-    asyncio.run(go())
+    tallies = asyncio.run(go())
+    total = {k: sum(t[k] for t in tallies) for k in tallies[0]}
+    print(f"\n시나리오 {len(ids)}개: " + ", ".join(f"{k} {v}" for k, v in total.items()))
+    if total["실패"] or total["오류"]:  # 테스트로 쓸 수 있게, 실패나 오류가 있으면 종료 코드 1
+        sys.exit(1)
 
 
 if __name__ == "__main__":

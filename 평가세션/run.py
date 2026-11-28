@@ -37,7 +37,7 @@ CLOSE_WAIT = 60  # stop 뒤 AOM은 STT 10초, 감지 5초, 트리거 30초까지
 AUDIO = {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}
 START_KEYS = ("v", "token", "user_id", "device_id", "session_id", "started_at", "audio")
 STEP_KEYS = ("say", "pause", "location", "route", "restart", "chat", "expect")
-ASSERTS = ("silent", "proactive", "has", "not", "within")  # expect에 붙이는 자동 판정 조건
+ASSERTS = ("silent", "proactive", "has", "not", "within", "state")  # expect에 붙이는 자동 판정 조건
 MARK = {"say": "▶", "aom": "◀", "agent": "◆", "loc": "⌖", "chat": "⌨", "expect": "◎", "info": "·", "error": "✗",
         "pass": "✔", "fail": "✘"}
 
@@ -86,12 +86,13 @@ def request(method, url, body, headers):
         raise RuntimeError(f"{method} {urlsplit(url).path} → {e.code} {detail}{hint}") from None
 
 
-def judge(st, msgs):
+def judge(st, msgs, states=()):
     """expect의 조건으로 통과('p')와 실패('f')를 가린다. 조건이 없으면 None이고 사람이 판정한다.
     조건은 최소한이다. 통과여도 기대 문장과 실제 글을 견줘 본다.
     silent: 선톡이 없어야 한다. proactive: 선톡이 있어야 하고, 낱말은 선톡에서만 찾는다.
     has: 묶음마다 낱말 하나는 들어 있어야 한다. not: 하나도 들어 있으면 안 된다.
-    within: 마지막 대사가 끝난 뒤 그 초 안에 선톡이 와야 한다. 전사문 주입에서는 잴 수 없어 보지 않는다."""
+    within: 마지막 대사가 끝난 뒤 그 초 안에 선톡이 와야 한다. 전사문 주입에서는 잴 수 없어 보지 않는다.
+    state: AOM이 잡은 상태(◀ 상태)에 묶음마다 낱말 하나는 들어 있어야 한다. 부르지 않아도 감지는 했는지 본다."""
     if not any(k in st for k in ASSERTS):
         return None
     pro = [m for m in msgs if m.get("kind") == "proactive"]
@@ -99,6 +100,7 @@ def judge(st, msgs):
     ok = not (st.get("silent") and pro) and not (st.get("proactive") and not pro)
     ok = ok and all(any(w in text for w in group) for group in st.get("has", []))
     ok = ok and not any(w in text for w in st.get("not", []))
+    ok = ok and all(any(w in "\n".join(states) for w in group) for group in st.get("state", []))
     lags = [m["lag"] for m in pro if m.get("lag") is not None]
     if "within" in st and lags:
         ok = ok and min(lags) <= st["within"]
@@ -139,6 +141,7 @@ class Run:
         self.user_id = None
         self.headers = {"X-AOM-Token": cfg["token"], "X-App-Token": cfg["token"]}
         self.inbox, self.last_id, self.lock = [], 0, asyncio.Lock()
+        self.states = []  # 앞 expect 뒤로 AOM이 잡은 상태
 
     def log(self, kind, text, **extra):
         t = round(time.monotonic() - self.t0, 2)
@@ -285,6 +288,7 @@ class Run:
                     lag = f" (발화 끝 +{time.monotonic() - self.said:.1f}초)" if self.said else ""
                     self.log("aom", f"전사: {msg.get('text')}{lag}", msg=msg)
                 elif kind == "state":
+                    self.states.append(msg.get("summary") or "")
                     self.log("aom", f"상태: {msg.get('summary')}", msg=msg)
                 else:
                     self.log("error" if kind == "error" else "aom", json.dumps(msg, ensure_ascii=False), msg=msg)
@@ -340,6 +344,8 @@ class Run:
             "user_id": self.user_id, "user_name": self.cfg["user_name"], "sentences": sentences,
             "location": {"at": at(batch[-1][1]), "lat": self.pos[0], "lng": self.pos[1]}})
         for ch in got["changes"]:
+            if ch.get("kind") == "state":
+                self.states.append(ch.get("current_state") or "")
             called = "불렀다" if ch.get("called") else f"부르지 않았다: {ch.get('reason')}"
             trig = f", 트리거 {ch['trigger_status']}" if ch.get("trigger_status") else ""
             self.log("aom", f"대사 {ch.get('after')} 뒤 {ch.get('kind')}/{ch.get('category')} "
@@ -388,12 +394,14 @@ class Run:
             if self.poller:
                 await self.fetch()
             msgs, self.inbox = self.inbox, []  # 앞 expect 뒤로 Navi가 쓴 말
-            verdict = judge(st, msgs)
+            states, self.states = self.states, []
+            verdict = judge(st, msgs, states)
             if verdict:
                 self.log("pass" if verdict == "p" else "fail", "통과" if verdict == "p" else "실패")
             elif ask:
                 verdict = await ask("판정 [p 통과 / f 실패 / s 건너뜀] 뒤에 메모: ")
-            self.checks.append({"expect": st["expect"], "got": [m["text"] for m in msgs], "verdict": verdict})
+            self.checks.append({"expect": st["expect"], "got": [m["text"] for m in msgs], "states": states,
+                                "verdict": verdict})
 
     async def run(self, sc, clips, seeds, ask):
         self.steps = asyncio.current_task()
@@ -527,7 +535,8 @@ def check_data(data):
             assert "say" not in st or st["say"] in data["clips"], f"{sc['id']}: clips에 없는 {st}"
             assert "expect" in st or not any(k in st for k in ASSERTS), f"{sc['id']}: 판정 조건은 expect에만 붙인다"
             assert not (st.get("silent") and st.get("proactive")), f"{sc['id']}: silent와 proactive를 함께 쓸 수 없다"
-            assert all(isinstance(g, list) and g for g in st.get("has", [])), f"{sc['id']}: has는 낱말 묶음의 목록이다"
+            assert all(isinstance(g, list) and g for g in st.get("has", []) + st.get("state", [])), \
+                f"{sc['id']}: has와 state는 낱말 묶음의 목록이다"
             assert "within" not in st or st.get("proactive"), f"{sc['id']}: within은 proactive와 함께 쓴다"
 
 
@@ -539,6 +548,7 @@ async def selfcheck(data):
     assert judge({"proactive": True, "has": [["취소"]]}, [{"kind": "reply", "text": "취소"}]) == "f", "선톡이어야 한다"
     assert judge({"silent": True}, [pro]) == "f" and judge({"silent": True}, [{"kind": "reply", "text": ""}]) == "p"
     assert judge({"not": ["취소"]}, [pro]) == "f" and judge({"not": ["취소"]}, []) == "p" and judge({}, [pro]) is None
+    assert judge({"state": [["강의", "수업"]]}, [], ["강의를 듣는 중"]) == "p" and judge({"state": [["강의"]]}, []) == "f"
     late = dict(pro, lag=8.0)
     assert judge({"proactive": True, "within": 5}, [late]) == "f" and judge({"proactive": True, "within": 10}, [late]) == "p"
     assert judge({"proactive": True, "within": 5}, [pro]) == "p", "지연을 재지 못했으면 지연 조건은 보지 않는다"

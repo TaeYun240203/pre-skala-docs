@@ -2,8 +2,8 @@
 > mr.skala가 유저에게 채팅을 보내고 채팅 기록을 읽는 MCP 도구 두 개의 약속이다. 하네스 담당과 앱 담당은 이 문서만 보고 각자 만든다.
 > 경계 전체의 목록은 [[계약]]에, 앱 쪽 설계는 [[앱 설계]]에 있다.
 
-> [!note] 수정안
-> 하네스 담당(최상혁)이 고친 판이다. `send_chat`의 `kind`·`notify`·`dedupe_key`·`trigger_id`, 메시지의 `kind`·`source`·`reply_to`, `read_chat`의 `kind`·`from_at`·`to_at`, 버튼 규칙(6절), 오류 두 개, 10절의 정리를 더했다. 모두 선택 인자·선택 필드라 v1을 깨지 않는다.
+> [!note] 고친 판
+> 하네스 담당(최상혁)이 고친 판이다. `send_chat`의 `kind`·`notify`·`dedupe_key`·`trigger_id`, 메시지의 `kind`·`source`·`reply_to`, `read_chat`의 `kind`·`from_at`·`to_at`, 버튼 규칙(6절), 오류 두 개, 10절의 정리를 더했다. 모두 선택 인자·선택 필드라 v1을 깨지 않는다. 2026-11-28부터 이 판이 본문이고, 처음 판은 git 기록에만 남았다.
 
 # 1. 범위
 

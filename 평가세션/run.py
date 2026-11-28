@@ -126,15 +126,17 @@ class Run:
     async def http(self, method, path, body=None):
         return await asyncio.to_thread(request, method, self.cfg["http"] + path, body, self.headers)
 
-    async def login(self):
+    async def login(self, sid="run"):
         """이름 로그인으로 새 유저를 만든다. 시나리오끼리 일정, 기억, AOM의 30분 중복 막기가 섞이지 않는다.
+        계정 서비스는 이름이 같으면 같은 유저를 돌려주므로, 시나리오 ID와 시각을 붙인 이름으로 로그인한다.
         이 유저는 워크스페이스 자리를 쓰지 않는다. 자리는 앱이 /workspace/v1/seat를 불러야 생긴다."""
         if self.user_id:  # AOM_USER_ID를 준 경우. 그 계정에 넣고, 채팅은 그 계정의 앱에서 사람이 한다
             return
-        got = await self.http("POST", "/api/auth/dev", {"name": self.cfg["user_name"]})
+        name = f"{self.cfg['user_name']}-{sid}-{datetime.now():%m%d%H%M%S}"
+        got = await self.http("POST", "/api/auth/dev", {"name": name})
         self.user_id = got["user"]["user_id"]
         self.headers["Authorization"] = "Bearer " + got["access_token"]
-        self.log("info", f"새 유저 {self.user_id} ({self.cfg['user_name']})")
+        self.log("info", f"새 유저 {self.user_id} ({name})")
         self.poller = asyncio.create_task(self._poll())
 
     async def fetch(self):
@@ -340,7 +342,7 @@ class Run:
     async def run(self, sc, clips, seeds, ask):
         self.steps = asyncio.current_task()
         try:
-            await self.login()
+            await self.login(sc.get("id", "run"))
             for line in seeds:
                 await self.chat(line, ask, reply=60)
             self.inbox = []  # 컨텍스트에 한 답은 판정에 넣지 않는다

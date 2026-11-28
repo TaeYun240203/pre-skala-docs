@@ -2,7 +2,7 @@
 """AOM 평가세션 러너.
 
 시나리오마다 새 유저로 로그인해 채팅으로 컨텍스트를 넣고, scenarios.json의 녹음과 위치를
-AOM 웹소켓 v1에 실제 속도로 넣는다. AOM이 돌려준 것, mr.skala가 채팅에 쓴 말, 기대 반응을
+AOM 웹소켓 v1에 실제 속도로 넣는다. AOM이 돌려준 것, Navi가 채팅에 쓴 말, 기대 반응을
 시간순으로 찍는다. 녹음이 없는 시나리오는 전사문을 주입 입구에 넣는다. 쓰는 법은 README.md에 있다.
 웹소켓 형식은 볼트의 `계약/AOM 웹소켓 스펙.md`, 나머지 입구는 배포된 `team14`의 것을 따른다.
 """
@@ -36,7 +36,7 @@ AUDIO = {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}
 START_KEYS = ("v", "token", "user_id", "device_id", "session_id", "started_at", "audio")
 STEP_KEYS = ("say", "pause", "location", "route", "restart", "chat", "expect")
 ASSERTS = ("silent", "proactive", "has", "not")  # expect에 붙이는 자동 판정 조건
-MARK = {"say": "▶", "aom": "◀", "skala": "◆", "loc": "⌖", "chat": "⌨", "expect": "◎", "info": "·", "error": "✗",
+MARK = {"say": "▶", "aom": "◀", "agent": "◆", "loc": "⌖", "chat": "⌨", "expect": "◎", "info": "·", "error": "✗",
         "pass": "✔", "fail": "✘"}
 
 
@@ -165,7 +165,7 @@ class Run:
                 kind = "선톡" if m.get("kind") == "proactive" else "답"
                 buttons = f" [버튼: {' / '.join(map(str, m['buttons']))}]" if m.get("buttons") else ""
                 lag = f" (발화 끝 +{time.monotonic() - self.said:.1f}초)" if kind == "선톡" and self.said else ""
-                self.log("skala", f"mr.skala {kind}: {m['text']}{buttons}{lag}", msg=m)
+                self.log("agent", f"Navi {kind}: {m['text']}{buttons}{lag}", msg=m)
                 self.inbox.append(m)
 
     async def _poll(self):
@@ -178,7 +178,7 @@ class Run:
             await self.wait(1.5)
 
     async def chat(self, text, ask, reply=0):
-        """채팅에 한 줄 넣는다. reply가 있으면 그 초까지 mr.skala의 답을 기다린다 (컨텍스트용)."""
+        """채팅에 한 줄 넣는다. reply가 있으면 그 초까지 Navi의 답을 기다린다 (컨텍스트용)."""
         if "Authorization" not in self.headers:  # 사람이 앱에서 친다. 컨텍스트는 돌리기 전에 넣었다고 본다
             self.log("chat", f"앱 채팅에 입력: {text}")
             return await (ask("입력하고 답을 확인했으면 Enter ") if ask else self.wait(0 if reply else 20))
@@ -189,7 +189,7 @@ class Run:
         while len(self.inbox) == n and time.monotonic() < end:
             await self.wait(0.5)
         if reply and len(self.inbox) == n:
-            self.log("error", f"{reply}초 안에 mr.skala의 답이 없다")
+            self.log("error", f"{reply}초 안에 Navi의 답이 없다")
         while reply and len(self.inbox) > n:  # 답이 여러 번에 나눠 오기도 한다. 6초 동안 더 오지 않아야 넘어간다
             n = len(self.inbox)
             await self.wait(6)
@@ -350,7 +350,7 @@ class Run:
             await self.wait(st.get("wait", 30))
             if self.poller:
                 await self.fetch()
-            msgs, self.inbox = self.inbox, []  # 앞 expect 뒤로 mr.skala가 쓴 말
+            msgs, self.inbox = self.inbox, []  # 앞 expect 뒤로 Navi가 쓴 말
             verdict = judge(st, msgs) if self.poller else None  # 채팅을 읽지 못하면 자동 판정도 없다
             if verdict:
                 self.log("pass" if verdict == "p" else "fail", "통과" if verdict == "p" else "실패")

@@ -1,5 +1,7 @@
 설계 문서를 담은 obsidian 볼트이다.
 코드베이스는 https://github.com/pre-skala-hack2026/team14 에 있다.
+로컬 경로는 `/Users/taeyunkim/Library/Mobile Documents/com~apple~CloudDocs/Workspaces/team14`이다.
+원래 저장소가 닫혀서 개인 GitHub에 사본을 올렸다: https://github.com/TaeYun240203/team14
 지금까지 무엇을 배포했고 무엇이 남았는지는 [[작업 현황 - 2026-11-28]]에 있다.
 
 # 배포된 서버로 확인하기
